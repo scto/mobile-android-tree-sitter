@@ -47,16 +47,32 @@ fun Project.parseBooleanGradleProperty(name: String, default: Boolean): Boolean 
   }
 }
 
-val requestedTaskNames = gradle.startParameter.taskNames
+// Included builds receive dependency tasks, not the host's AllAbi request.
+// Inspect the invocation chain so the AAR cannot silently contain only arm64.
+val requestedTaskNames = generateSequence(gradle) { it.parent }
+  .flatMap { it.startParameter.taskNames.asSequence() }
+  .toList()
 val devAbiMapping = mapOf("arm64" to "arm64-v8a", "x86_64" to "x86_64")
-val localDevAbi = providers.gradleProperty("tina.devAbi").orNull?.trim().orEmpty().ifBlank { "arm64" }
+val injectedDevAbi = providers.gradleProperty("android.injected.build.abi").orNull
+  ?.split(',')
+  ?.firstNotNullOfOrNull { abi ->
+    when {
+      abi.trim().startsWith("x86_64") -> "x86_64"
+      abi.trim().startsWith("arm64") || abi.trim().startsWith("aarch64") -> "arm64"
+      else -> null
+    }
+  }
+val localDevAbi = injectedDevAbi
+  ?: providers.gradleProperty("tina.devAbi").orNull?.trim().orEmpty().ifBlank { "arm64" }
 require(localDevAbi in devAbiMapping) {
   "Unsupported -Ptina.devAbi=$localDevAbi. Expected one of ${devAbiMapping.keys}."
 }
-val buildAllAbiRequested =
-  parseBooleanGradleProperty("tina.allAbi", default = false) ||
-    (System.getenv("CI")?.equals("true", ignoreCase = true) == true) ||
-    requestedTaskNames.any { it.contains("AllAbi", ignoreCase = true) }
+val buildAllAbiRequested = when {
+  providers.gradleProperty("tina.allAbi").isPresent ->
+    parseBooleanGradleProperty("tina.allAbi", default = false)
+  System.getenv("CI")?.equals("true", ignoreCase = true) == true -> true
+  else -> requestedTaskNames.any { it.contains("AllAbi", ignoreCase = true) }
+}
 val configuredNativeAbis =
   if (buildAllAbiRequested) {
     listOf("arm64-v8a", "x86_64", "armeabi-v7a", "x86")
